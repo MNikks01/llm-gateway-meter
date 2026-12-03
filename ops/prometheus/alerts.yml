@@ -1,0 +1,61 @@
+groups:
+  - name: budgets
+    rules:
+      - alert: TenantBudget80Percent
+        expr: tenant:llm_budget_utilization:ratio >= 0.8 < 1
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.tenant }} has used {{ $value | humanizePercentage }} of its monthly budget" }
+      - alert: TenantBudgetExhausted
+        expr: tenant:llm_budget_utilization:ratio >= 1
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.tenant }} has spent its monthly budget; its calls are being refused" }
+      - alert: TenantSpendSpike
+        # Burning faster than 3x its average daily spend over the last week.
+        expr: tenant:llm_cost_usd:rate1h * 24 > 3 * (sum by (tenant) (increase(llm_cost_usd_total[7d])) / 7) and tenant:llm_cost_usd:rate1h > 1
+        for: 30m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.tenant }} is spending {{ $value | humanize }} USD/h, well above its usual rate" }
+  - name: llm
+    rules:
+      - alert: UpstreamErrorRateHigh
+        expr: tenant:llm_upstream_error_ratio:5m > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "More than 5% of {{ $labels.tenant }} calls fail or time out upstream" }
+      - alert: TimeToFirstTokenSlow
+        expr: max by (model) (tenant_model:llm_time_to_first_token_seconds:p95_5m) > 2
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "p95 time to first token on {{ $labels.model }} is above 2 s" }
+      - alert: UsageWritesFailing
+        expr: increase(llm_usage_write_failures_total[10m]) > 0
+        labels: { severity: critical }
+        annotations: { summary: "Usage events are not being stored; budgets are undercounting spend" }
+      - alert: UpstreamDown
+        expr: min(dependency_up{dependency="upstream"}) == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "Calls to the model upstream are failing" }
+  - name: gateway
+    rules:
+      - alert: GatewayDown
+        expr: up{job="gateway"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "Gateway scrape target is down" }
+      - alert: GatewayNotReady
+        expr: min(dependency_up{dependency="postgres"}) == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "Gateway cannot reach Postgres, so readiness is failing" }
+      - alert: HighErrorRate
+        expr: job:http_requests:error_ratio_5m{job="gateway"} > 0.02
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "More than 2% of gateway requests return 5xx" }
+      - alert: HighP99Latency
+        expr: max(route:http_request_duration_seconds:p99_5m{route!="/v1/chat/completions"}) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "p99 latency above 1 s on {{ $labels.route }}" }

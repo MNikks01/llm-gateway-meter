@@ -1,0 +1,23 @@
+groups:
+  - name: http
+    rules:
+      - record: route:http_request_duration_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))
+      - record: route:http_request_duration_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))
+      - record: job:http_requests:error_ratio_5m
+        expr: sum by (job) (rate(http_request_duration_seconds_count{status_code=~"5.."}[5m])) / clamp_min(sum by (job) (rate(http_request_duration_seconds_count[5m])), 1e-9)
+  - name: llm
+    rules:
+      - record: tenant_model:llm_request_duration_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (le, tenant, model) (rate(llm_request_duration_seconds_bucket[5m])))
+      - record: tenant_model:llm_request_duration_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (le, tenant, model) (rate(llm_request_duration_seconds_bucket[5m])))
+      - record: tenant_model:llm_time_to_first_token_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (le, tenant, model) (rate(llm_time_to_first_token_seconds_bucket[5m])))
+      - record: tenant:llm_upstream_error_ratio:5m
+        expr: sum by (tenant) (rate(llm_requests_total{status=~"upstream_error|timeout"}[5m])) / clamp_min(sum by (tenant) (rate(llm_requests_total[5m])), 1e-9)
+      - record: tenant:llm_cost_usd:rate1h
+        expr: sum by (tenant) (rate(llm_cost_usd_total[1h])) * 3600
+      - record: tenant:llm_budget_utilization:ratio
+        expr: llm_tenant_spend_usd / llm_tenant_budget_usd

@@ -1,0 +1,83 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --prod --audit-level high
+      - run: pnpm lint # circular-dependency check, ESLint, Prettier
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+      - name: Validate Prometheus rules
+        run: docker run --rm -v "$PWD/ops/prometheus:/r:ro" --entrypoint promtool prom/prometheus:v3.5.0 check rules /r/rules.yml /r/alerts.yml
+
+  e2e:
+    # Staging-style check: real images and database, the mock model server, the OTel collector, Prometheus and
+    # Grafana; smoke test, telemetry arriving over OTLP, alert rules loaded, backup/restore, graceful stop.
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the stack
+        run: |
+          {
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
+            echo "ADMIN_TOKEN=$(openssl rand -hex 24)"
+            echo "OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318"
+            echo "GIT_SHA=${{ github.sha }}"
+          } > .env
+          docker compose --profile demo --profile monitoring up -d --build --wait
+      - name: Smoke test
+        run: scripts/smoke.sh http://localhost:3000 "$(grep ADMIN_TOKEN .env | cut -d= -f2)"
+      - name: GenAI metrics arrive over OTLP and in Prometheus
+        run: |
+          for i in $(seq 1 30); do
+            curl -s 'http://localhost:9090/api/v1/query?query=otlp_gen_ai_client_token_usage_sum' | grep -q '"result":\[{' \
+              && curl -s 'http://localhost:9090/api/v1/query?query=llm_tokens_total' | grep -q '"result":\[{' && exit 0
+            sleep 5
+          done
+          exit 1
+      - name: Alert rules loaded and Grafana dashboard provisioned
+        run: |
+          curl -sf http://localhost:9090/api/v1/rules | grep -q TenantBudgetExhausted
+          curl -sf http://localhost:3001/api/dashboards/uid/llm-gateway | grep -q '"uid":"llm-gateway"'
+      - run: scripts/backup-restore-test.sh
+      - name: Graceful stop exits 0
+        run: |
+          docker compose stop gateway
+          test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq gateway)")" = 0
+      - if: failure()
+        run: docker compose --profile demo --profile monitoring logs
+      - if: always()
+        run: docker compose --profile demo --profile monitoring down -v
+
+  image:
+    # Images are tagged with the commit SHA so any previous build can be redeployed for rollback.
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t llm-gateway-meter:${{ github.sha }} .
+      - name: Scan image (Trivy, fail on fixable HIGH/CRITICAL)
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.69.3 image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed llm-gateway-meter:${{ github.sha }}

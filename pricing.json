@@ -1,0 +1,5 @@
+{
+  "sarvam-m": { "inputPerMTok": 0.25, "outputPerMTok": 0.75 },
+  "sarvam-translate": { "inputPerMTok": 0.1, "outputPerMTok": 0.3 },
+  "llama-3.3-70b": { "inputPerMTok": 0.6, "outputPerMTok": 0.8 }
+}
