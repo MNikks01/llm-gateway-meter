@@ -23,12 +23,14 @@ await migrate(pool);
 
 let isShuttingDown = () => false;
 const app = buildApp({ config, pool, log, isShuttingDown: () => isShuttingDown() });
-const server = app.listen(config.PORT, config.HOST, () =>
+const server = app.listen(config.PORT, config.HOST, (err) => {
+  // Express 5 hands a failed listen to this callback instead of throwing.
+  if (err) throw err;
   log.info(
     { port: config.PORT, env: config.APP_ENV, models: Object.keys(config.pricing), otlp: Boolean(config.OTEL_EXPORTER_OTLP_ENDPOINT) },
     "listening",
-  ),
-);
+  );
+});
 applyServerTimeouts(server);
 
 ({ isShuttingDown } = installShutdown(log, config.SHUTDOWN_TIMEOUT_MS, [
